@@ -443,6 +443,17 @@
     requestAnimationFrame(loop);
   }
 
+  // Support 1-tap mid-game links: ?fen=<FEN>&side=w|b
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const fenParam = params.get("fen");
+    if (fenParam && ChessEngine.loadFen(fenParam)) {
+      const sideParam = params.get("side");
+      state.playerColor = (sideParam === "w" || sideParam === "b") ? sideParam : ChessEngine.getTurn();
+      setStatus("MID-GAME LOADED · ALIGN CORNERS", true);
+    }
+  } catch (_) {}
+
   window.addEventListener("resize", resizeCanvas);
   resizeCanvas();
   updateHud();
