@@ -75,7 +75,8 @@
       el.moveBanner.hidden = false;
       el.moveLabel.textContent = state.bestMove.label;
       const ev = (state.bestMove.evalCp / 100).toFixed(1);
-      el.evalLabel.textContent = `${state.bestMove.evalCp >= 0 ? "+" : ""}${ev} · DEPTH ${state.bestMove.depth}`;
+      const eng = state.bestMove.engine ? ` · ${String(state.bestMove.engine).toUpperCase()}` : "";
+      el.evalLabel.textContent = `${state.bestMove.evalCp >= 0 ? "+" : ""}${ev} · D${state.bestMove.depth}${eng}`;
     } else {
       el.moveBanner.hidden = true;
     }
@@ -318,6 +319,7 @@
       locked: state.locked,
       flipped: isFlipped(),
       bestMove: state.bestMove,
+      board: ChessEngine.getBoard(),
     });
     if (state.autoTrack && state.locked && !state.thinking && now - state.lastVisionAt > 350) {
       state.lastVisionAt = now;
@@ -328,6 +330,8 @@
           ChessVision.captureReference(el.warp);
           setStatus(`AUTO ${res.candidateMove.from}→${res.candidateMove.to}`, true);
           recomputeBestMove();
+        } else if (res.status === "hand" || res.status === "motion") {
+          setStatus("HAND IN FRAME · WAITING", false);
         }
       }
     }
