@@ -69,17 +69,36 @@ window.ChessCamera = (() => {
     };
   }
 
-  async function start(videoEl, mode) {
+  let deviceIdx = 0;
+
+  async function start(videoEl, mode, deviceId) {
     if (mode) facingMode = mode;
     stop();
     demoMode = false;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      throw new Error("Camera API unavailable in this browser.");
+      throw new Error("Camera API unavailable — open over HTTPS in Safari or Chrome.");
     }
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: facingMode }, width: { ideal: 1280 }, height: { ideal: 720 } },
-      audio: false,
-    });
+    const attempts = deviceId
+      ? [{ video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }, { video: { deviceId: { exact: deviceId } }, audio: false }]
+      : [
+          { video: { facingMode: { ideal: facingMode }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+          { video: { facingMode: facingMode }, audio: false },
+          { video: true, audio: false },
+        ];
+    let lastErr = null;
+    for (const constraints of attempts) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) throw err;
+      }
+    }
+    if (!stream) throw lastErr || new Error("Could not open camera.");
+    videoEl.muted = true;
+    videoEl.setAttribute("playsinline", "");
+    videoEl.setAttribute("webkit-playsinline", "");
     videoEl.srcObject = stream;
     await videoEl.play();
     return facingMode;
@@ -101,6 +120,15 @@ window.ChessCamera = (() => {
 
   async function flipCamera(videoEl) {
     facingMode = facingMode === "environment" ? "user" : "environment";
+    try {
+      const devices = navigator.mediaDevices && navigator.mediaDevices.enumerateDevices
+        ? (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput")
+        : [];
+      if (devices.length > 1) {
+        deviceIdx = (deviceIdx + 1) % devices.length;
+        return await start(videoEl, facingMode, devices[deviceIdx].deviceId);
+      }
+    } catch (_) {}
     return start(videoEl, facingMode);
   }
 
