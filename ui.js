@@ -36,6 +36,15 @@
     loadFenBtn: document.getElementById("loadFenBtn"),
     moveHistory: document.getElementById("moveHistory"),
     promoModal: document.getElementById("promoModal"),
+    drawerHint: document.getElementById("drawerHint"),
+    tabPlayBtn: document.getElementById("tabPlayBtn"),
+    tabEditBtn: document.getElementById("tabEditBtn"),
+    editorPanel: document.getElementById("editorPanel"),
+    piecePalette: document.getElementById("piecePalette"),
+    editTurnBtn: document.getElementById("editTurnBtn"),
+    clearBoardBtn: document.getElementById("clearBoardBtn"),
+    startPosBtn: document.getElementById("startPosBtn"),
+    applyPosBtn: document.getElementById("applyPosBtn"),
   };
 
   const state = {
@@ -50,6 +59,10 @@
     thinking: false,
     lastSpokenUci: "",
     lastVisionAt: 0,
+    editMode: false,
+    editBrush: "P",
+    editTurn: "w",
+    editBoard: null,
   };
 
   function isFlipped() { return state.playerColor === "b"; }
@@ -113,9 +126,55 @@
     }
   }
 
+  function boardToFen(b, turn) {
+    const rows = b.map((row) => {
+      let s = "", empty = 0;
+      for (const ch of row) {
+        if (!ch) empty++;
+        else { if (empty) { s += empty; empty = 0; } s += ch; }
+      }
+      if (empty) s += empty;
+      return s;
+    });
+    return `${rows.join("/")} ${turn} - - 0 1`;
+  }
+
+  function renderPalette() {
+    const items = [
+      ["K","♔"],["Q","♕"],["R","♖"],["B","♗"],["N","♘"],["P","♙"],["","✕"],
+      ["k","♚"],["q","♛"],["r","♜"],["b","♝"],["n","♞"],["p","♟"],
+    ];
+    el.piecePalette.innerHTML = "";
+    items.forEach(([code, glyph]) => {
+      const btn = document.createElement("button");
+      btn.className = "pal-btn" + (state.editBrush === code ? " active" : "");
+      btn.textContent = glyph;
+      btn.title = code || "Erase square";
+      btn.addEventListener("click", () => { state.editBrush = code; renderPalette(); });
+      el.piecePalette.appendChild(btn);
+    });
+    el.editTurnBtn.textContent = state.editTurn === "w" ? "TURN: WHITE" : "TURN: BLACK";
+  }
+
+  function setDrawerMode(isEdit) {
+    state.editMode = isEdit;
+    el.tabPlayBtn.classList.toggle("active", !isEdit);
+    el.tabEditBtn.classList.toggle("active", isEdit);
+    el.editorPanel.hidden = !isEdit;
+    if (isEdit) {
+      state.editBoard = ChessEngine.getBoard().map((r) => r.slice());
+      state.editTurn = ChessEngine.getTurn();
+      el.drawerHint.textContent = "Pick a piece (or ✕), tap squares to match your board, then tap Apply.";
+      renderPalette();
+    } else {
+      el.drawerHint.textContent = "Tap a piece, then tap its target square to sync any move.";
+    }
+    renderMiniBoard();
+  }
+
   function renderMiniBoard() {
-    const b = ChessEngine.getBoard();
-    const legal = ChessEngine.getLegalMoves();
+    const b = state.editMode && state.editBoard ? state.editBoard : ChessEngine.getBoard();
+    const legal = state.editMode ? [] : ChessEngine.getLegalMoves();
     const targets = new Set(state.selectedSq ? legal.filter((m) => m.from === state.selectedSq).map((m) => m.to) : []);
     const flipped = isFlipped();
     el.miniBoard.innerHTML = "";
@@ -127,20 +186,28 @@
         const sq = String.fromCharCode(97 + c) + (8 - r);
         const div = document.createElement("div");
         div.className = "sq " + ((r + c) % 2 === 0 ? "light" : "dark");
-        if (sq === state.selectedSq) div.classList.add("sel");
-        if (targets.has(sq)) div.classList.add("legal");
-        if (state.bestMove && sq === state.bestMove.from) div.classList.add("best-from");
-        if (state.bestMove && sq === state.bestMove.to) div.classList.add("best-to");
+        if (!state.editMode && sq === state.selectedSq) div.classList.add("sel");
+        if (!state.editMode && targets.has(sq)) div.classList.add("legal");
+        if (!state.editMode && state.bestMove && sq === state.bestMove.from) div.classList.add("best-from");
+        if (!state.editMode && state.bestMove && sq === state.bestMove.to) div.classList.add("best-to");
         const ch = b[r][c];
         if (ch) div.textContent = GLYPH[ch] || ch;
         const coord = document.createElement("span");
         coord.className = "coord";
         coord.textContent = sq;
         div.appendChild(coord);
-        div.addEventListener("click", () => onSquareTap(sq));
+        div.addEventListener("click", () => state.editMode ? onEditSquareTap(r, c) : onSquareTap(sq));
         el.miniBoard.appendChild(div);
       }
     }
+  }
+
+  function onEditSquareTap(r, c) {
+    if (!state.editBoard) return;
+    if (state.editBrush === "") state.editBoard[r][c] = null;
+    else state.editBoard[r][c] = state.editBoard[r][c] === state.editBrush ? null : state.editBrush;
+    el.fenInput.value = boardToFen(state.editBoard, state.editTurn);
+    renderMiniBoard();
   }
 
   function onSquareTap(sq) {
@@ -263,6 +330,44 @@
   el.fixBtn.addEventListener("click", () => {
     el.fixDrawer.hidden = false;
     renderMiniBoard();
+  });
+  el.tabPlayBtn.addEventListener("click", () => setDrawerMode(false));
+  el.tabEditBtn.addEventListener("click", () => setDrawerMode(true));
+  el.editTurnBtn.addEventListener("click", () => {
+    state.editTurn = state.editTurn === "w" ? "b" : "w";
+    el.fenInput.value = boardToFen(state.editBoard, state.editTurn);
+    renderPalette();
+  });
+  el.clearBoardBtn.addEventListener("click", () => {
+    state.editBoard = Array.from({ length: 8 }, () => Array(8).fill(null));
+    state.editBoard[7][4] = "K";
+    state.editBoard[0][4] = "k";
+    el.fenInput.value = boardToFen(state.editBoard, state.editTurn);
+    renderMiniBoard();
+  });
+  el.startPosBtn.addEventListener("click", () => {
+    ChessEngine.reset();
+    state.editBoard = ChessEngine.getBoard().map((r) => r.slice());
+    state.editTurn = "w";
+    el.fenInput.value = boardToFen(state.editBoard, state.editTurn);
+    renderPalette();
+    renderMiniBoard();
+  });
+  el.applyPosBtn.addEventListener("click", () => {
+    const fen = boardToFen(state.editBoard, state.editTurn);
+    if (ChessEngine.loadFen(fen)) {
+      state.selectedSq = null;
+      state.lastSpokenUci = "";
+      state.playerColor = state.editTurn;
+      ChessCamera.warpBoardToCanvas(el.video, el.warp);
+      ChessVision.captureReference(el.warp);
+      setDrawerMode(false);
+      el.fixDrawer.hidden = true;
+      setStatus("MID-GAME LOADED · TRACKING", true);
+      recomputeBestMove();
+    } else {
+      setStatus("NEED BOTH KINGS ON BOARD", false);
+    }
   });
   el.closeDrawerBtn.addEventListener("click", () => { el.fixDrawer.hidden = true; });
   el.sideBtn.addEventListener("click", () => {

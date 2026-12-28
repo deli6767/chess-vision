@@ -55,16 +55,30 @@
     <aside id="fixDrawer" class="drawer" hidden>
       <div class="drawer-head">
         <div>
-          <h3>Tap-to-Fix Board</h3>
+          <h3>Tap-to-Fix &amp; Mid-Game Setup</h3>
           <span id="drawerHint" class="hint">Tap a piece, then tap its target square to sync any move.</span>
         </div>
         <button id="closeDrawerBtn" class="chip">DONE</button>
+      </div>
+
+      <div class="drawer-tabs">
+        <button id="tabPlayBtn" class="chip active">SYNC MOVES</button>
+        <button id="tabEditBtn" class="chip">MID-GAME EDITOR</button>
       </div>
 
       <div class="drawer-body">
         <div id="miniBoard" class="mini-board" aria-label="Interactive chessboard"></div>
 
         <div class="drawer-controls">
+          <div id="editorPanel" class="editor-panel" hidden>
+            <div id="piecePalette" class="piece-palette" aria-label="Piece palette"></div>
+            <div class="ctrl-row">
+              <button id="editTurnBtn" class="chip active">TURN: WHITE</button>
+              <button id="clearBoardBtn" class="chip">CLEAR</button>
+              <button id="startPosBtn" class="chip">START</button>
+            </div>
+            <button id="applyPosBtn" class="btn btn-primary" style="width:100%">APPLY MID-GAME &amp; GET MOVE</button>
+          </div>
           <div class="ctrl-row">
             <label for="strengthSel">Engine</label>
             <select id="strengthSel">
