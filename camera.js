@@ -1,15 +1,73 @@
-// Smith's module: live camera stream, 4-corner perspective warp, glowing cyan/green AR overlay, Web Speech callout
+// Smith's module: live camera stream, true 2D projective 4-corner homography warp,
+// glowing cyan/green TikTok-style AR overlay, floating move pill, and Web Speech callout.
 window.ChessCamera = (() => {
+  const FILES = "abcdefgh";
+  const PIECE_UNI = {
+    K: "♔", Q: "♕", R: "♖", B: "♗", N: "♘", P: "♙",
+    k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟",
+  };
+
   let stream = null;
   let facingMode = "environment";
   let demoMode = false;
-  // Normalized [0..1] corners: TL, TR, BR, BL
+  let lastSpoken = "";
+  let lastSpokenAt = 0;
+
+  // Normalized [0..1] screen corners: TL, TR, BR, BL
   let corners = [
-    { x: 0.16, y: 0.22 },
-    { x: 0.84, y: 0.22 },
+    { x: 0.18, y: 0.22 },
+    { x: 0.82, y: 0.22 },
     { x: 0.88, y: 0.76 },
     { x: 0.12, y: 0.76 },
   ];
+
+  // Cached 3x3 homography H mapping unit board [0..1]^2 -> normalized screen [0..1]^2
+  let cachedH = null;
+
+  function solveLinear8(A, b) {
+    const n = 8;
+    const M = A.map((row, i) => row.concat(b[i]));
+    for (let col = 0; col < n; col++) {
+      let piv = col;
+      for (let r = col + 1; r < n; r++) {
+        if (Math.abs(M[r][col]) > Math.abs(M[piv][col])) piv = r;
+      }
+      if (Math.abs(M[piv][col]) < 1e-10) return null;
+      const tmp = M[col]; M[col] = M[piv]; M[piv] = tmp;
+      const div = M[col][col];
+      for (let c = col; c <= n; c++) M[col][c] /= div;
+      for (let r = 0; r < n; r++) {
+        if (r === col) continue;
+        const f = M[r][col];
+        for (let c = col; c <= n; c++) M[r][c] -= f * M[col][c];
+      }
+    }
+    return M.map((row) => row[n]);
+  }
+
+  function getHomography() {
+    if (cachedH) return cachedH;
+    const src = [[0, 0], [1, 0], [1, 1], [0, 1]];
+    const A = [], b = [];
+    for (let i = 0; i < 4; i++) {
+      const [u, v] = src[i];
+      const x = corners[i].x, y = corners[i].y;
+      A.push([u, v, 1, 0, 0, 0, -u * x, -v * x]); b.push(x);
+      A.push([0, 0, 0, u, v, 1, -u * y, -v * y]); b.push(y);
+    }
+    const h = solveLinear8(A, b);
+    cachedH = h ? [h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], 1] : [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    return cachedH;
+  }
+
+  function projectNorm(u, v) {
+    const H = getHomography();
+    const d = H[6] * u + H[7] * v + H[8] || 1e-6;
+    return {
+      x: (H[0] * u + H[1] * v + H[2]) / d,
+      y: (H[3] * u + H[4] * v + H[5]) / d,
+    };
+  }
 
   async function start(videoEl, mode) {
     if (mode) facingMode = mode;
@@ -52,29 +110,23 @@ window.ChessCamera = (() => {
       x: Math.max(0.03, Math.min(0.97, nx)),
       y: Math.max(0.06, Math.min(0.94, ny)),
     };
+    cachedH = null;
   }
 
-  // Bilinear interpolation inside the 4-corner quad (u,v in [0..1])
+  // Exact projective perspective point inside the 4-corner quad (u,v in [0..1])
   function quadPoint(u, v, w, h) {
-    const [tl, tr, br, bl] = corners;
-    const topX = tl.x + (tr.x - tl.x) * u;
-    const topY = tl.y + (tr.y - tl.y) * u;
-    const botX = bl.x + (br.x - bl.x) * u;
-    const botY = bl.y + (br.y - bl.y) * u;
-    return {
-      x: (topX + (botX - topX) * v) * w,
-      y: (topY + (botY - topY) * v) * h,
-    };
+    const pt = projectNorm(u, v);
+    return { x: pt.x * w, y: pt.y * h };
   }
 
-  // Convert algebraic square (e.g. "e4") to 4 corner points on screen
-  function squareQuad(sq, flipped, w, h) {
-    const file = sq.charCodeAt(0) - 97; // 0..7
-    const rank = parseInt(sq[1], 10) - 1; // 0..7
+  function squareQuad(sq, flipped, w, h, inset) {
+    const file = sq.charCodeAt(0) - 97;
+    const rank = parseInt(sq[1], 10) - 1;
     const col = flipped ? 7 - file : file;
     const row = flipped ? rank : 7 - rank;
-    const u0 = col / 8, u1 = (col + 1) / 8;
-    const v0 = row / 8, v1 = (row + 1) / 8;
+    const pad = inset || 0;
+    const u0 = (col + pad) / 8, u1 = (col + 1 - pad) / 8;
+    const v0 = (row + pad) / 8, v1 = (row + 1 - pad) / 8;
     return [
       quadPoint(u0, v0, w, h),
       quadPoint(u1, v0, w, h),
@@ -84,41 +136,91 @@ window.ChessCamera = (() => {
   }
 
   function squareCenter(sq, flipped, w, h) {
-    const q = squareQuad(sq, flipped, w, h);
-    return {
-      x: (q[0].x + q[1].x + q[2].x + q[3].x) / 4,
-      y: (q[0].y + q[1].y + q[2].y + q[3].y) / 4,
-    };
+    const file = sq.charCodeAt(0) - 97;
+    const rank = parseInt(sq[1], 10) - 1;
+    const col = flipped ? 7 - file : file;
+    const row = flipped ? rank : 7 - rank;
+    return quadPoint((col + 0.5) / 8, (row + 0.5) / 8, w, h);
   }
 
-  // Sample video into 320x320 top-down board canvas for vision.js
+  // Offscreen scratch buffer for true projective homography unwarp into warpCanvas
+  const srcScratch = document.createElement("canvas");
+  const srcScratchCtx = srcScratch.getContext("2d", { willReadFrequently: true });
+
+  // True projective homography unwarp of live video (accounting for object-fit: cover)
+  // into a crisp flat top-down 8x8 board image for vision.js
   function warpBoardToCanvas(videoEl, warpCanvas) {
     const wctx = warpCanvas.getContext("2d", { willReadFrequently: true });
     const W = warpCanvas.width, H = warpCanvas.height;
-    if (demoMode || !videoEl.videoWidth) {
+    if (demoMode || !videoEl || !videoEl.videoWidth) {
       wctx.fillStyle = "#101a2a";
       wctx.fillRect(0, 0, W, H);
       return false;
     }
     const vw = videoEl.videoWidth, vh = videoEl.videoHeight;
-    const [tl, tr, br, bl] = corners;
-    const minX = Math.min(tl.x, tr.x, br.x, bl.x) * vw;
-    const minY = Math.min(tl.y, tr.y, br.y, bl.y) * vh;
-    const maxX = Math.max(tl.x, tr.x, br.x, bl.x) * vw;
-    const maxY = Math.max(tl.y, tr.y, br.y, bl.y) * vh;
-    wctx.drawImage(videoEl, minX, minY, Math.max(1, maxX - minX), Math.max(1, maxY - minY), 0, 0, W, H);
+    const dispW = videoEl.clientWidth || window.innerWidth || vw;
+    const dispH = videoEl.clientHeight || window.innerHeight || vh;
+
+    // Sample video into a compact cover-cropped scratch buffer matching screen coordinates
+    const sw = 320;
+    const sh = Math.max(180, Math.round(320 * (dispH / Math.max(1, dispW))));
+    if (srcScratch.width !== sw || srcScratch.height !== sh) {
+      srcScratch.width = sw;
+      srcScratch.height = sh;
+    }
+    const vr = vw / vh, sr = sw / sh;
+    let sx = 0, sy = 0, sWidth = vw, sHeight = vh;
+    if (vr > sr) {
+      sWidth = vh * sr;
+      sx = (vw - sWidth) * 0.5;
+    } else {
+      sHeight = vw / sr;
+      sy = (vh - sHeight) * 0.5;
+    }
+    srcScratchCtx.drawImage(videoEl, sx, sy, sWidth, sHeight, 0, 0, sw, sh);
+    const srcData = srcScratchCtx.getImageData(0, 0, sw, sh).data;
+    const dstImg = wctx.createImageData(W, H);
+    const dstData = dstImg.data;
+    const Hm = getHomography();
+
+    for (let py = 0; py < H; py++) {
+      const v = (py + 0.5) / H;
+      for (let px = 0; px < W; px++) {
+        const u = (px + 0.5) / W;
+        const d = Hm[6] * u + Hm[7] * v + Hm[8] || 1e-6;
+        const nx = (Hm[0] * u + Hm[1] * v + Hm[2]) / d;
+        const ny = (Hm[3] * u + Hm[4] * v + Hm[5]) / d;
+        const ix = Math.max(0, Math.min(sw - 1, (nx * sw) | 0));
+        const iy = Math.max(0, Math.min(sh - 1, (ny * sh) | 0));
+        const si = (iy * sw + ix) * 4;
+        const di = (py * W + px) * 4;
+        dstData[di] = srcData[si];
+        dstData[di + 1] = srcData[si + 1];
+        dstData[di + 2] = srcData[si + 2];
+        dstData[di + 3] = 255;
+      }
+    }
+    wctx.putImageData(dstImg, 0, 0);
     return true;
   }
 
   function renderOverlay(ctx, w, h, state) {
     ctx.clearRect(0, 0, w, h);
+    const now = performance.now();
+    const pulse = 0.5 + 0.5 * Math.sin(now * 0.006);
 
     if (demoMode) {
-      const grad = ctx.createRadialGradient(w * 0.5, h * 0.45, 40, w * 0.5, h * 0.5, Math.max(w, h) * 0.7);
-      grad.addColorStop(0, "#122138");
-      grad.addColorStop(1, "#050911");
+      // Park-table green background + wooden perspective chessboard + live pieces
+      const grad = ctx.createRadialGradient(w * 0.5, h * 0.45, 40, w * 0.5, h * 0.5, Math.max(w, h) * 0.78);
+      grad.addColorStop(0, "#1d3d30");
+      grad.addColorStop(0.6, "#10241d");
+      grad.addColorStop(1, "#060e0b");
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
+
+      const board = window.ChessEngine && typeof window.ChessEngine.getBoard === "function"
+        ? window.ChessEngine.getBoard() : null;
+
       for (let r = 0; r < 8; r++) {
         for (let c = 0; c < 8; c++) {
           const p0 = quadPoint(c / 8, r / 8, w, h);
@@ -128,15 +230,35 @@ window.ChessCamera = (() => {
           ctx.beginPath();
           ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.lineTo(p3.x, p3.y);
           ctx.closePath();
-          ctx.fillStyle = (r + c) % 2 === 0 ? "rgba(210,228,245,0.22)" : "rgba(24,42,68,0.45)";
+          ctx.fillStyle = (r + c) % 2 === 0 ? "#d9c5a0" : "#6c4e36";
           ctx.fill();
+
+          if (board) {
+            const br = state.flipped ? 7 - r : r;
+            const bc = state.flipped ? 7 - c : c;
+            const pc = board[br] && board[br][bc];
+            if (pc) {
+              const ctr = quadPoint((c + 0.5) / 8, (r + 0.5) / 8, w, h);
+              const cellW = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+              ctx.save();
+              ctx.font = `bold ${Math.max(14, Math.round(cellW * 0.72))}px serif`;
+              ctx.textAlign = "center";
+              ctx.textBaseline = "middle";
+              const isW = pc === pc.toUpperCase();
+              ctx.shadowColor = isW ? "rgba(0,0,0,0.85)" : "rgba(255,255,255,0.22)";
+              ctx.shadowBlur = 5;
+              ctx.fillStyle = isW ? "#fffaf0" : "#14181f";
+              ctx.fillText(PIECE_UNI[pc] || pc, ctr.x, ctr.y);
+              ctx.restore();
+            }
+          }
         }
       }
     }
 
-    // Subtle 8x8 cyan grid
+    // Perspective 8x8 cyan grid
     ctx.save();
-    ctx.strokeStyle = state.locked ? "rgba(0, 240, 255, 0.22)" : "rgba(0, 240, 255, 0.45)";
+    ctx.strokeStyle = state.locked ? "rgba(0, 240, 255, 0.24)" : "rgba(0, 240, 255, 0.45)";
     ctx.lineWidth = 1;
     for (let i = 1; i < 8; i++) {
       const a = quadPoint(i / 8, 0, w, h), b = quadPoint(i / 8, 1, w, h);
@@ -154,57 +276,72 @@ window.ChessCamera = (() => {
     ctx.lineTo(p[3].x, p[3].y);
     ctx.closePath();
     ctx.strokeStyle = "#00f0ff";
-    ctx.lineWidth = state.locked ? 2.5 : 3;
+    ctx.lineWidth = state.locked ? 3 : 3.5;
     ctx.shadowColor = "#00f0ff";
-    ctx.shadowBlur = 14;
+    ctx.shadowBlur = 14 + pulse * 6;
     ctx.stroke();
+
+    // File (a-h) & Rank (1-8) coordinate ticks along board edges
+    ctx.shadowBlur = 4;
+    ctx.fillStyle = "rgba(0, 240, 255, 0.88)";
+    ctx.font = "700 11px system-ui, monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (let i = 0; i < 8; i++) {
+      const fileCh = state.flipped ? FILES[7 - i] : FILES[i];
+      const pf = quadPoint((i + 0.5) / 8, 1.045, w, h);
+      ctx.fillText(fileCh, pf.x, pf.y);
+      const rankNum = state.flipped ? (i + 1) : (8 - i);
+      const pr = quadPoint(-0.04, (i + 0.5) / 8, w, h);
+      ctx.fillText(String(rankNum), pr.x, pr.y);
+    }
     ctx.restore();
 
-    // Best move neon-green highlight box + arrow
+    // Best move neon-green highlight boxes + animated arrow + floating AR label pill
     if (state.bestMove && state.bestMove.from && state.bestMove.to) {
-      const fromQ = squareQuad(state.bestMove.from, state.flipped, w, h);
-      const toQ = squareQuad(state.bestMove.to, state.flipped, w, h);
+      const fromQ = squareQuad(state.bestMove.from, state.flipped, w, h, 0.04);
+      const toQ = squareQuad(state.bestMove.to, state.flipped, w, h, 0.04);
       const cFrom = squareCenter(state.bestMove.from, state.flipped, w, h);
       const cTo = squareCenter(state.bestMove.to, state.flipped, w, h);
 
       ctx.save();
       ctx.shadowColor = "#39ff14";
-      ctx.shadowBlur = 16;
+      ctx.shadowBlur = 16 + pulse * 6;
 
       // From square glowing green outline + tint
       ctx.beginPath();
       ctx.moveTo(fromQ[0].x, fromQ[0].y);
       fromQ.slice(1).forEach((pt) => ctx.lineTo(pt.x, pt.y));
       ctx.closePath();
-      ctx.fillStyle = "rgba(57, 255, 20, 0.20)";
+      ctx.fillStyle = `rgba(57, 255, 20, ${(0.20 + pulse * 0.12).toFixed(3)})`;
       ctx.fill();
       ctx.strokeStyle = "#39ff14";
       ctx.lineWidth = 3;
       ctx.stroke();
 
-      // To square glowing green outline
+      // To square glowing green outline + brighter pulse
       ctx.beginPath();
       ctx.moveTo(toQ[0].x, toQ[0].y);
       toQ.slice(1).forEach((pt) => ctx.lineTo(pt.x, pt.y));
       ctx.closePath();
-      ctx.fillStyle = "rgba(57, 255, 20, 0.30)";
+      ctx.fillStyle = `rgba(57, 255, 20, ${(0.30 + pulse * 0.16).toFixed(3)})`;
       ctx.fill();
       ctx.strokeStyle = "#39ff14";
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 3.2;
       ctx.stroke();
 
-      // Arrow line
+      // Arrow shaft
       const ang = Math.atan2(cTo.y - cFrom.y, cTo.x - cFrom.x);
       ctx.beginPath();
       ctx.moveTo(cFrom.x, cFrom.y);
-      ctx.lineTo(cTo.x - Math.cos(ang) * 10, cTo.y - Math.sin(ang) * 10);
+      ctx.lineTo(cTo.x - Math.cos(ang) * 11, cTo.y - Math.sin(ang) * 11);
       ctx.strokeStyle = "#39ff14";
-      ctx.lineWidth = 4;
+      ctx.lineWidth = 4.5;
       ctx.lineCap = "round";
       ctx.stroke();
 
       // Arrowhead
-      const head = 15;
+      const head = 17;
       ctx.beginPath();
       ctx.moveTo(cTo.x, cTo.y);
       ctx.lineTo(cTo.x - head * Math.cos(ang - 0.45), cTo.y - head * Math.sin(ang - 0.45));
@@ -212,25 +349,55 @@ window.ChessCamera = (() => {
       ctx.closePath();
       ctx.fillStyle = "#39ff14";
       ctx.fill();
+
+      // Floating TikTok-style AR move pill right above destination square ("PAWN e7 -> e5")
+      const label = state.bestMove.label || `${state.bestMove.from} → ${state.bestMove.to}`;
+      ctx.font = "800 13px system-ui, sans-serif";
+      const tw = ctx.measureText(label).width;
+      const bw = tw + 20, bh = 26;
+      const px = Math.max(bw * 0.5 + 10, Math.min(w - bw * 0.5 - 10, cTo.x));
+      const py = Math.max(74, cTo.y - 32);
+      const rx = px - bw * 0.5, ry = py - bh * 0.5;
+
+      ctx.shadowBlur = 14;
+      ctx.fillStyle = "rgba(4, 18, 10, 0.88)";
+      ctx.strokeStyle = "#39ff14";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(rx, ry, bw, bh, 8);
+      else ctx.rect(rx, ry, bw, bh);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = "#68ff8a";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, px, py + 0.5);
       ctx.restore();
     }
 
-    // Draggable corner handles when unlocked
+    // Draggable corner handles when unlocked (auto-flipped labels for White/Black)
     if (!state.locked) {
-      const labels = ["TL (a8)", "TR (h8)", "BR (h1)", "BL (a1)"];
+      const labels = state.flipped
+        ? ["TL (h1)", "TR (a1)", "BR (a8)", "BL (h8)"]
+        : ["TL (a8)", "TR (h8)", "BR (h1)", "BL (a1)"];
       p.forEach((pt, idx) => {
         ctx.save();
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, 16, 0, Math.PI * 2);
-        ctx.fillStyle = "rgba(0, 240, 255, 0.28)";
+        ctx.arc(pt.x, pt.y, 17, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(0, 240, 255, 0.26)";
         ctx.fill();
         ctx.lineWidth = 2.5;
         ctx.strokeStyle = "#00f0ff";
+        ctx.shadowColor = "#00f0ff";
+        ctx.shadowBlur = 10;
         ctx.stroke();
+        ctx.shadowBlur = 0;
         ctx.fillStyle = "#ffffff";
         ctx.font = "bold 10px monospace";
         ctx.textAlign = "center";
-        ctx.fillText(labels[idx], pt.x, pt.y - 22);
+        ctx.fillText(labels[idx], pt.x, pt.y - 23);
         ctx.restore();
       });
     }
@@ -238,11 +405,16 @@ window.ChessCamera = (() => {
 
   function speakMove(text) {
     if (!("speechSynthesis" in window) || !text) return;
+    const now = Date.now();
+    if (text === lastSpoken && now - lastSpokenAt < 2500) return;
+    lastSpoken = text;
+    lastSpokenAt = now;
     try {
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);
-      u.rate = 1.05;
+      u.rate = 1.06;
       u.pitch = 1.0;
+      u.volume = 0.95;
       window.speechSynthesis.speak(u);
     } catch (_) {}
   }
