@@ -21,6 +21,8 @@
     camErrText: document.getElementById("camErrText"),
     retryCamBtn: document.getElementById("retryCamBtn"),
     demoModeBtn: document.getElementById("demoModeBtn"),
+    autoFindBtn: document.getElementById("autoFindBtn"),
+    aiScanBtn: document.getElementById("aiScanBtn"),
     lockBtn: document.getElementById("lockBtn"),
     scanBtn: document.getElementById("scanBtn"),
     autoBtn: document.getElementById("autoBtn"),
@@ -287,6 +289,52 @@
     setStatus("DEMO BOARD · ALIGN CORNERS", false);
     recomputeBestMove();
   });
+
+  if (el.autoFindBtn) {
+    el.autoFindBtn.addEventListener("click", () => {
+      if (ChessCamera.autoDetectBoard(el.video)) {
+        state.locked = false;
+        setStatus("BOARD FOUND · CHECK CORNERS & LOCK", true);
+        updateHud();
+      } else {
+        setStatus("POINT CAMERA AT BOARD & RETRY AUTO FIND", false);
+      }
+    });
+  }
+
+  if (el.aiScanBtn) {
+    el.aiScanBtn.addEventListener("click", async () => {
+      if (!ChessCamera.warpBoardToCanvas(el.video, el.warp)) {
+        setStatus("ENABLE CAMERA FIRST TO AI-SCAN", false);
+        return;
+      }
+      let key = "";
+      try { key = localStorage.getItem("chessVisionApiKey") || ""; } catch (_) {}
+      if (!key) {
+        key = (window.prompt("Paste an OpenAI (sk-...), xAI (xai-...), or Gemini (AIza...) API key for 1-tap mid-game AI board scanning (stored only on this device):") || "").trim();
+        if (!key) return;
+        try { localStorage.setItem("chessVisionApiKey", key); } catch (_) {}
+      }
+      setStatus("AI SCANNING BOARD...", false);
+      try {
+        const fen = await ChessCamera.aiScanPosition(el.warp, {
+          apiKey: key,
+          side: state.userSide,
+          turn: ChessEngine.getTurn(),
+        });
+        if (ChessEngine.loadFen(fen)) {
+          state.locked = true;
+          ChessVision.captureReference(el.warp);
+          setStatus("AI BOARD SYNCED · EVALUATING", true);
+          recomputeBestMove();
+        } else {
+          setStatus("AI RETURNED INVALID POSITION — TRY FIX BOARD", false);
+        }
+      } catch (err) {
+        setStatus("AI SCAN FAILED: " + ((err && err.message) || "check key"), false);
+      }
+    });
+  }
 
   el.lockBtn.addEventListener("click", () => {
     state.locked = !state.locked;

@@ -447,9 +447,117 @@ window.ChessCamera = (() => {
     } catch (_) {}
   }
 
+  // Fast on-device checkerboard edge-density detector to snap the 4 cyan corners onto the physical board
+  function autoDetectBoard(videoEl) {
+    if (demoMode || !videoEl || !videoEl.videoWidth) return false;
+    const vw = videoEl.videoWidth, vh = videoEl.videoHeight;
+    const dispW = videoEl.clientWidth || window.innerWidth || vw;
+    const dispH = videoEl.clientHeight || window.innerHeight || vh;
+    const sw = 160, sh = Math.max(90, Math.round(160 * (dispH / Math.max(1, dispW))));
+    if (srcScratch.width !== sw || srcScratch.height !== sh) {
+      srcScratch.width = sw; srcScratch.height = sh;
+    }
+    const vr = vw / vh, sr = sw / sh;
+    let sx = 0, sy = 0, sWidth = vw, sHeight = vh;
+    if (vr > sr) { sWidth = vh * sr; sx = (vw - sWidth) * 0.5; }
+    else { sHeight = vw / sr; sy = (vh - sHeight) * 0.5; }
+    srcScratchCtx.drawImage(videoEl, sx, sy, sWidth, sHeight, 0, 0, sw, sh);
+    const data = srcScratchCtx.getImageData(0, 0, sw, sh).data;
+    const lum = new Float32Array(sw * sh);
+    for (let i = 0, p = 0; i < data.length; i += 4, p++) {
+      lum[p] = data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+    }
+    // Compute local horizontal + vertical edge energy (strongest inside the 8x8 checkerboard)
+    const rowE = new Float32Array(sh), colE = new Float32Array(sw);
+    for (let y = 4; y < sh - 4; y++) {
+      for (let x = 4; x < sw - 4; x++) {
+        const idx = y * sw + x;
+        const gx = Math.abs(lum[idx + 1] - lum[idx - 1]);
+        const gy = Math.abs(lum[idx + sw] - lum[idx - sw]);
+        const e = (gx > 18 && gy > 18) ? (gx + gy) : (gx + gy) * 0.25;
+        rowE[y] += e;
+        colE[x] += e;
+      }
+    }
+    // Find dense contiguous band in Y and X above 55% of peak energy
+    let maxR = 1, maxC = 1;
+    for (let y = 4; y < sh - 4; y++) if (rowE[y] > maxR) maxR = rowE[y];
+    for (let x = 4; x < sw - 4; x++) if (colE[x] > maxC) maxC = colE[x];
+    let top = sh * 0.18, bot = sh * 0.78, left = sw * 0.14, right = sw * 0.86;
+    for (let y = 6; y < sh - 6; y++) if (rowE[y] > maxR * 0.42) { top = y; break; }
+    for (let y = sh - 7; y > 6; y--) if (rowE[y] > maxR * 0.42) { bot = y; break; }
+    for (let x = 6; x < sw - 6; x++) if (colE[x] > maxC * 0.42) { left = x; break; }
+    for (let x = sw - 7; x > 6; x--) if (colE[x] > maxC * 0.42) { right = x; break; }
+    if (bot - top < sh * 0.22 || right - left < sw * 0.22) return false;
+    // Slight perspective trapezoid taper (boards viewed from POV are slightly narrower at top)
+    const nxL = left / sw, nxR = right / sw, nyT = top / sh, nyB = bot / sh;
+    const taper = Math.min(0.05, (nxR - nxL) * 0.06);
+    corners = [
+      { x: Math.max(0.04, nxL + taper), y: Math.max(0.08, nyT) },
+      { x: Math.min(0.96, nxR - taper), y: Math.max(0.08, nyT) },
+      { x: Math.min(0.96, nxR), y: Math.min(0.90, nyB) },
+      { x: Math.max(0.04, nxL), y: Math.min(0.90, nyB) },
+    ];
+    cachedH = null;
+    return true;
+  }
+
+  // Optional 1-tap Vision AI mid-game board scanner (OpenAI / xAI / Gemini; key stays only in browser localStorage)
+  async function aiScanPosition(warpCanvas, { apiKey, side, turn }) {
+    if (!apiKey || !warpCanvas) throw new Error("Missing API key or board frame.");
+    const dataUrl = warpCanvas.toDataURL("image/jpeg", 0.86);
+    const orientNote = side === "b"
+      ? "The board is oriented from BLACK's perspective (bottom row is rank 8, h8..a8 left-to-right; top row is rank 1)."
+      : "The board is oriented from WHITE's perspective (bottom row is rank 1, a1..h1 left-to-right; top row is rank 8).";
+    const prompt = `Read this top-down chessboard photo and return ONLY a valid FEN piece-placement string (8 slash-separated ranks from rank 8 down to rank 1, using PNBRQK for White and pnbrqk for Black). ${orientNote} Output ONLY the 8-rank FEN placement string with no explanation or backticks.`;
+
+    const isXai = apiKey.startsWith("xai-");
+    const isGemini = apiKey.startsWith("AIza");
+    let rawText = "";
+
+    if (isGemini) {
+      const b64 = dataUrl.split(",")[1];
+      const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: "image/jpeg", data: b64 } }] }]
+        })
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error((json.error && json.error.message) || "Gemini scan failed.");
+      rawText = (json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts[0].text) || "";
+    } else {
+      const endpoint = isXai ? "https://api.x.ai/v1/chat/completions" : "https://api.openai.com/v1/chat/completions";
+      const model = isXai ? "grok-2-vision-latest" : "gpt-4o-mini";
+      const resp = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + apiKey },
+        body: JSON.stringify({
+          model,
+          max_tokens: 120,
+          messages: [{
+            role: "user",
+            content: [
+              { type: "text", text: prompt },
+              { type: "image_url", image_url: { url: dataUrl } }
+            ]
+          }]
+        })
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error((json.error && json.error.message) || "Vision API scan failed.");
+      rawText = (json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content) || "";
+    }
+
+    const match = rawText.trim().match(/([pnbrqkPNBRQK1-8]+\/){7}[pnbrqkPNBRQK1-8]+/);
+    if (!match) throw new Error("Could not parse FEN from vision scan.");
+    return `${match[0]} ${turn || "w"} KQkq - 0 1`;
+  }
+
   return {
     start, stop, flipCamera, setDemoMode, isDemoMode,
     getCorners, setCorner, quadPoint, squareQuad, squareCenter,
-    warpBoardToCanvas, renderOverlay, speakMove,
+    warpBoardToCanvas, autoDetectBoard, aiScanPosition, renderOverlay, speakMove,
   };
 })();
