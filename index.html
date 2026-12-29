@@ -34,7 +34,7 @@
       <div id="camFallback" class="cam-fallback" hidden>
         <div class="fallback-card">
           <h2>Camera Permission Needed</h2>
-          <p id="camErrText">Allow camera access to overlay the AR chess HUD on a real board, or use Demo Board mode to test the overlay.</p>
+          <p id="camErrText">Allow camera access to scan a real chessboard, or choose a photo. You can also use Demo Board mode.</p>
           <div class="fallback-actions">
             <button id="retryCamBtn" class="btn btn-primary">ENABLE CAMERA</button>
             <button id="demoModeBtn" class="btn">DEMO BOARD</button>
@@ -45,7 +45,7 @@
       <footer id="bottomDock">
         <button id="autoFindBtn" class="dock-btn">AUTO FIND</button>
         <button id="lockBtn" class="dock-btn dock-accent">LOCK BOARD</button>
-        <button id="aiScanBtn" class="dock-btn">AI SCAN</button>
+        <button id="aiScanBtn" class="dock-btn dock-accent">SCAN BOARD</button>
         <button id="scanBtn" class="dock-btn">SCAN MOVE</button>
         <button id="autoBtn" class="dock-btn">AUTO: OFF</button>
         <button id="fixBtn" class="dock-btn">FIX BOARD</button>
@@ -115,6 +115,7 @@
   <script src="camera.js"></script>
   <script src="engine.js"></script>
   <script src="vision.js"></script>
+  <script src="scanner.js"></script>
   <script src="ui.js"></script>
 </body>
 </html>

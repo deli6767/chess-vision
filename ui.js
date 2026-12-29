@@ -104,7 +104,7 @@
 
   async function recomputeBestMove() {
     if (state.thinking) return;
-    if (ChessEngine.getTurn() !== state.playerColor) {
+    if (ChessEngine.getTurn() !== state.playerColor && !state.analyzeBothSides) {
       state.bestMove = null;
       updateHud();
       renderMiniBoard();
@@ -303,7 +303,7 @@
   }
 
   if (el.aiScanBtn) {
-    el.aiScanBtn.addEventListener("click", async () => {
+    const cloudScan = async () => {
       if (!ChessCamera.warpBoardToCanvas(el.video, el.warp)) {
         setStatus("ENABLE CAMERA FIRST TO AI-SCAN", false);
         return;
@@ -333,7 +333,55 @@
       } catch (err) {
         setStatus("AI SCAN FAILED: " + ((err && err.message) || "check key"), false);
       }
+    };
+  }
+
+  let localScanner = null;
+  if (window.ChessScanner) {
+    localScanner = ChessScanner.attach({
+      video: el.video,
+      cloud: () => cloudScan(),
+      status: msg => setStatus(msg, false),
+      setSide: side => {
+        state.playerColor = side;
+        updateHud();
+        renderMiniBoard();
+      },
+      closed: () => {
+        if (!ChessCamera.isDemoMode() && ChessCamera.warpBoardToCanvas(el.video, el.warp))
+          ChessVision.captureReference(el.warp);
+      },
+      apply: async (fen, side, fromCamera, current) => {
+        while (state.thinking) await new Promise(resolve => setTimeout(resolve, 50));
+        if (!current()) return null;
+        if (!ChessEngine.loadFen(fen)) throw new Error("Could not load the scanned position.");
+        state.playerColor = side;
+        state.analyzeBothSides = true;
+        state.selectedSq = null;
+        state.lastSpokenUci = "";
+        state.bestMove = null;
+        state.editMode = false;
+        state.editBoard = null;
+        if (!fromCamera) state.autoTrack = false;
+        if (ChessCamera.warpBoardToCanvas(el.video, el.warp)) ChessVision.captureReference(el.warp);
+        setDrawerMode(false);
+        el.fixDrawer.hidden = true;
+        state.thinking = true;
+        try {
+          const best = await ChessEngine.getBestMove(parseInt(el.strengthSel.value, 10) || 2);
+          state.bestMove = best;
+          setStatus(state.locked ? "BOARD SCANNED · AR READY" : "BOARD SCANNED · ALIGN CORNERS FOR AR", true);
+          return best;
+        } finally {
+          state.thinking = false;
+          updateHud();
+          renderMiniBoard();
+        }
+      },
     });
+    el.aiScanBtn.addEventListener("click", localScanner.open);
+  } else {
+    el.aiScanBtn.addEventListener("click", cloudScan);
   }
 
   el.lockBtn.addEventListener("click", () => {
@@ -439,6 +487,7 @@
   });
   el.resetBtn.addEventListener("click", () => {
     ChessEngine.reset();
+    state.analyzeBothSides = false;
     state.selectedSq = null;
     state.lastSpokenUci = "";
     ChessCamera.warpBoardToCanvas(el.video, el.warp);
@@ -474,7 +523,7 @@
       bestMove: state.bestMove,
       board: ChessEngine.getBoard(),
     });
-    if (state.autoTrack && state.locked && !state.thinking && now - state.lastVisionAt > 350) {
+    if (state.autoTrack && state.locked && !state.thinking && !(localScanner && localScanner.isOpen()) && now - state.lastVisionAt > 350) {
       state.lastVisionAt = now;
       if (ChessCamera.warpBoardToCanvas(el.video, el.warp)) {
         const res = ChessVision.analyzeFrame(el.warp, ChessEngine.getLegalMoves(), isFlipped());

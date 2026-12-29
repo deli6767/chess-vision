@@ -9,3 +9,13 @@ Live site: https://deli6767.github.io/chess-vision/
 - `camera.js` — **Smith** (`window.ChessCamera`: live camera stream, 4-corner homography warp, glowing cyan/green AR overlay, Web Speech callout)
 - `engine.js` — **Greg** (`window.ChessEngine`: full chess rules + Stockfish WASM / Web Worker best-move engine)
 - `vision.js` — **Greg** (`window.ChessVision`: 8×8 perspective-warped square-diff move detector + hand-in-frame stability lock)
+
+## Free mid-game scanning
+`SCAN BOARD` reads the full camera frame on the device, or a chosen photo, without an API key.
+Use a view that includes the entire board and all pieces. The result shows the recommended move
+on a separate board, so corner alignment is only needed for the camera overlay.
+Check whose turn it is before relying on the move. Castling rights cannot be read from a photo.
+The optional cloud scanner remains available under Other scanning options.
+
+Recognition uses [ChessQ Lite V6](https://huggingface.co/joelseytre/chessq-lite),
+licensed for noncommercial use. See `licenses/chessq-NOTICE.txt` and `licenses/chessq-LICENSE.txt`.
